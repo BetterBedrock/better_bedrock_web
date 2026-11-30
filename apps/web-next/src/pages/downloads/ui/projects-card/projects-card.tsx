@@ -1,5 +1,4 @@
 import { Card } from "@/shared/ui/card";
-import { ProjectsCardBanner } from "./projects-card-banner";
 import { ProjectsCardPageContainer } from "./projects-card-page-container";
 import { ProjectsCardTitle } from "./projects-card-title";
 import { ProjectsCardDescription } from "./projects-card-description";
@@ -45,7 +44,6 @@ export const ProjectsCard = async ({
       </Card.Body>
       <Card.Divider />
       <Card.Body gap="md">
-        <ProjectsCardBanner />
         <ProjectsCardPageContainer
           currentPage={currentPage}
           searchResults={searchResults}
