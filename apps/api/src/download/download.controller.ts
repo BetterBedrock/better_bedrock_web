@@ -27,27 +27,19 @@ import { VoucherService } from "~/voucher/voucher.service";
 import { SkipThrottle, Throttle } from "@nestjs/throttler";
 import { AnalyticsNames } from "~/analytics/constants/analytics-names";
 import { ProjectService } from "~/project/project.service";
-import { UserService } from "~/user/user.service";
 import { OptionalAuthGuard } from "~/auth/optional-auth.guard";
 import { ProjectDto } from "~/project/dto/project.dto";
 import { OptionalAuthenticatedRequest } from "~/common/types/optional-authenticated-request.type";
-import { MonetizationType } from "@prisma/client";
-import { MonetizationService } from "~/monetization/monetization.service";
 import { GenerateDownloadResponseDto } from "~/download/dto/generate-download-response.dto";
 
 @Controller("download")
 export class DownloadController {
-    private readonly monetizationApiKey = process.env.MONETIZATION_API_KEY;
-    private readonly monetizationApiMethod = process.env.MONETIZATION_API_METHOD;
-
     constructor(
         private downloadService: DownloadService,
         private analyticsService: AnalyticsService,
         private voucherService: VoucherService,
         private projectService: ProjectService,
-        private userService: UserService,
-        private monetizationService: MonetizationService,
-    ) {}
+    ) { }
 
     @Get()
     @SkipThrottle()
@@ -127,68 +119,43 @@ export class DownloadController {
             throw new NotFoundException(`Requested project not found.`);
         }
 
-        const creator = await this.userService.userDetailedById(project.userId);
-        const { finalSecret } = this.monetizationService.resolveCreatorMonetization(creator);
-
         if (!download.verified) {
-            if (
-                query.hash !== download.hash &&
-                project.userId !== req.user?.id &&
-                !req.user?.admin
-            ) {
-                if (query.code && !voucher) {
+            if (query.code) {
+                if (!voucher) {
                     throw new UnauthorizedException("The voucher does not exist");
                 }
+                if (voucher.blocked) {
+                    throw new ForbiddenException("Voucher is blocked");
+                }
+                if (
+                    voucher.downloadCount >= voucher.maxDownloads ||
+                    voucher.expiresAt.getTime() <= Date.now()
+                ) {
+                    throw new GoneException(
+                        "The voucher has either expired or already been used.",
+                    );
+                }
 
-                if (voucher) {
-                    if (voucher.blocked) {
-                        throw new ForbiddenException("Voucher is blocked");
-                    }
-                    if (
-                        voucher.downloadCount >= voucher.maxDownloads ||
-                        voucher.expiresAt.getTime() <= Date.now()
-                    ) {
-                        throw new GoneException(
-                            "The voucher has either expired or already been used.",
-                        );
-                    }
+                if (
+                    voucher.betterBedrockContentOnly &&
+                    project.betterBedrockContent === false
+                ) {
+                    throw new ForbiddenException(
+                        "This voucher allows you to download only better bedrock content",
+                    );
+                }
 
-                    if (
-                        voucher.betterBedrockContentOnly &&
-                        project.betterBedrockContent === false
-                    ) {
-                        throw new ForbiddenException(
-                            "This voucher allows you to download only better bedrock content",
-                        );
-                    }
-
-                    await this.voucherService.updateVoucher({
-                        where: { code: query.code },
-                        data: {
-                            downloadCount: {
-                                increment: 1,
-                            },
+                await this.voucherService.updateVoucher({
+                    where: { code: query.code },
+                    data: {
+                        downloadCount: {
+                            increment: 1,
                         },
-                    });
+                    },
+                });
 
-                    await this.analyticsService.incrementAnalytics(
-                        AnalyticsNames.voucherDownloads,
-                        "general",
-                    );
-                }
-
-                if (!voucher) {
-                    await this.monetizationService.linkvertiseVerifyHash(finalSecret, query.hash);
-                    await this.analyticsService.incrementAnalytics(
-                        AnalyticsNames.adDownloads,
-                        "general",
-                    );
-                }
-            }
-
-            if (query.hash === download.hash) {
                 await this.analyticsService.incrementAnalytics(
-                    AnalyticsNames.adDownloads,
+                    AnalyticsNames.voucherDownloads,
                     "general",
                 );
             }
@@ -219,11 +186,7 @@ export class DownloadController {
             await this.downloadService.deleteDownload({ ipAddress: ip });
         }
 
-        const creator = await this.userService.userDetailedById(project.userId);
-        const { finalSecret, finalMethod, finalId } =
-            this.monetizationService.resolveCreatorMonetization(creator);
-
-        const newDownload = await this.downloadService.createDownload({
+        await this.downloadService.createDownload({
             ipAddress: ip,
             file: query.file,
         });
@@ -233,24 +196,6 @@ export class DownloadController {
             "general",
         );
 
-        let finalUrl = "https://betterbedrock.com/verify";
-        switch (finalMethod) {
-            case MonetizationType.linkvertise:
-                if (!finalId) break;
-
-                finalUrl = await this.monetizationService.linkvertiseEncodeUrl(finalId);
-                break;
-            case MonetizationType.lootlabs: {
-                const hashedUrl = await this.monetizationService.lootlabsEncodeUrl(
-                    finalSecret,
-                    newDownload.hash ?? undefined,
-                );
-
-                finalUrl = `https://loot-link.com/s?${finalId}&data=${hashedUrl}`;
-                break;
-            }
-        }
-
-        return { url: finalUrl };
+        return { url: "https://betterbedrock.com/verify" };
     }
 }
